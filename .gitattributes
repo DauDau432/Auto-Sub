@@ -1,3 +1,6 @@
 *.dll filter=lfs diff=lfs merge=lfs -text
 *.exe filter=lfs diff=lfs merge=lfs -text
 *.mp4 filter=lfs diff=lfs merge=lfs -text
+whisper/ggml-tiny.bin filter=lfs diff=lfs merge=lfs -text
+whisper/ggml-base.bin filter=lfs diff=lfs merge=lfs -text
+whisper/ggml-small.bin filter=lfs diff=lfs merge=lfs -text
