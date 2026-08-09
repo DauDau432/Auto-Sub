@@ -1,0 +1,3 @@
+# Whisper model weights are published separately after the project upload.
+whisper/*.bin
+

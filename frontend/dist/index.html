@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>Video Translator Pro</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="./style.css">
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+</head>
+<body>
+
+    <!-- Custom Titlebar -->
+    <header class="titlebar drag">
+        <div class="logo drag">
+            <i class="ph ph-translate"></i>
+            <span>Video Translator Pro</span>
+        </div>
+        <div class="window-controls no-drag">
+            <button onclick="window.runtime.WindowMinimise()"><i class="ph ph-minus"></i></button>
+            <button onclick="toggleMaximize()"><i class="ph ph-corners-out"></i></button>
+            <button onclick="window.runtime.Quit()"><i class="ph ph-x"></i></button>
+        </div>
+    </header>
+
+    <!-- App Layout -->
+    <div class="app-layout">
+        <!-- Sidebar -->
+        <nav class="sidebar">
+            <a href="#home" class="nav-item active" id="nav-home">
+                <div class="nav-indicator"></div>
+                <i class="ph ph-house"></i>
+                <span>Bảng điều khiển</span>
+            </a>
+            <a href="#syscheck" class="nav-item" id="nav-syscheck">
+                <i class="ph ph-heartbeat"></i>
+                <span>Kiểm tra hệ thống</span>
+            </a>
+            <a href="#settings" class="nav-item" id="nav-settings">
+                <i class="ph ph-gear"></i>
+                <span>Cài đặt</span>
+            </a>
+        </nav>
+
+        <!-- Main Content -->
+        <main class="main-content" id="app-content">
+        </main>
+    </div>
+
+    <script src="/wailsjs/runtime/runtime.js"></script>
+    <script src="./src/main.js"></script>
+</body>
+</html>
