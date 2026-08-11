@@ -7,7 +7,7 @@ File này gồm 2 phần:
   [B] Dành cho NGƯỜI DÙNG — chỉ cần chạy app .exe trên máy mới
 
 
-
+----------------------------------------------------------------
  [A] PHẦN DÀNH CHO DEV
 
 
@@ -69,7 +69,7 @@ Những thứ KHÔNG bundle được, người dùng phải tự cài (xem phầ
   - LLM API endpoint (9router/LM Studio/OpenAI-compatible)
 
 
-
+----------------------------------------------------------------
  [B] PHẦN DÀNH CHO NGƯỜI DÙNG
 
 
