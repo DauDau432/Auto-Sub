@@ -1,159 +1,130 @@
+# Video Translator Pro
 
- VIDEO TRANSLATOR PRO — HƯỚNG DẪN CÀI ĐẶT
+App Windows lồng tiếng (thuyết minh) video sang ngôn ngữ khác. Bạn đưa vào một video hoặc link YouTube; app nhận diện lời nói, dịch, đọc lại bằng giọng AI rồi ghép vào video gốc.
 
-File này gồm 2 phần:
-  [A] Dành cho DEV     — build / sửa code / chạy dev mode
-  
-  [B] Dành cho NGƯỜI DÙNG — chỉ cần chạy app .exe trên máy mới
+- **Nhận diện giọng nói** bằng Whisper. Máy có card NVIDIA thì tự chạy bằng GPU.
+- **Dịch ngay trên máy**, miễn phí và không cần API, bằng llama.cpp + Qwen3.5. Vẫn có thể dịch qua API kiểu OpenAI (ChatGPT, Grok, LM Studio...).
+- **Giọng đọc tự nhiên** bằng Edge-TTS: gom câu, ngắt nghỉ đúng chỗ. Câu dài hơn khoảng trống trong video thì được rút gọn rồi đọc lại.
+- **Phụ đề là tùy chọn**, mặc định tắt. Có thể gắn phụ đề mềm (bật/tắt được trong trình phát) hoặc đốt cứng vào hình.
+- **Tài nguyên tải theo nhu cầu**: Whisper, FFmpeg và model không nằm trong repo. App tự tải khi cần, và tải tiếp được nếu mạng chập chờn.
 
+---
 
-----------------------------------------------------------------
- [A] PHẦN DÀNH CHO DEV
+## Dành cho người dùng
 
+### 1. Máy cần có gì
 
-A1. Yêu cầu môi trường
-----------------------------------------------------------------
-- Go 1.21+           : https://go.dev/dl/
-- Wails CLI v2       : go install github.com/wailsapp/wails/v2/cmd/wails@latest
-- (Không cần Node.js — frontend là JS thuần, không có bước build,
-  wails.json để trống "frontend:build")
+| Thành phần | Bắt buộc? | Ghi chú |
+|---|---|---|
+| Windows 10/11 64-bit | Có | |
+| WebView2 Runtime | Có | Win 11 có sẵn; Win 10 thiếu thì app tự gợi ý cài |
+| Python 3.8+ | Có | Tải tại [python.org](https://www.python.org/downloads/), **nhớ tích "Add Python to PATH"** |
+| `edge-tts` | Có | `pip install edge-tts` (giọng đọc cần Internet) |
+| `yt-dlp` + Node.js hoặc Deno | Chỉ khi dùng link YouTube | `pip install -U "yt-dlp[default]"`, rồi cài [Node.js](https://nodejs.org) |
+| Card đồ họa | Không | NVIDIA giúp nhận diện giọng nhanh hơn; card ~8 GB thì dịch bằng model 9B |
 
-A2. Cấu trúc project — chỗ nào sửa gì
-----------------------------------------------------------------
-- app.go                       : Các hàm Go bind ra frontend (RunStep1/2/3, StartPipeline, config...)
-- pipeline/                    : Logic xử lý (whisper.go, translate.go, tts.go, ffmpeg.go, srt.go, utils.go)
-- config/config.go             : Struct config + đọc/ghi %LOCALAPPDATA%\VideoTranslatorPro\config.json
-- resources/                   : Danh mục công cụ/model + tải, giải nén, xóa (tools\, models\ trong thư mục dữ liệu)
-- frontend/dist/               : ĐÂY LÀ SOURCE THẬT (index.html, style.css, src/main.js)
-                                 Sửa giao diện thì sửa trực tiếp trong dist/.
-- frontend/src/main.js         : Bản copy đồng bộ từ dist (giữ giống nhau, hoặc xóa nếu không cần)
+Kiểm tra nhanh trong CMD, không báo lỗi là được:
 
-A3. Chạy dev mode
-----------------------------------------------------------------
-    cd C:\Users\Admin\Desktop\Auto-Sub
-    wails dev
+```
+python --version
+python -m edge_tts --list-voices
+```
 
-A4. Build file .exe phát hành
-----------------------------------------------------------------
-    wails build -webview2 embed
+### 2. Chạy app
 
-- Kết quả: build\bin\video-translator-pro.exe
-- Cờ "-webview2 embed" nhúng sẵn WebView2 bootstrapper để máy
-  người dùng chưa có WebView2 vẫn tự cài được (khuyên dùng).
-- Frontend (dist/) được nhúng thẳng vào exe qua go:embed,
-  KHÔNG cần mang theo folder frontend khi phát hành.
+1. Chạy `video-translator-pro.exe`.
+2. Mở **Kiểm tra hệ thống**, bấm **Tải phần tối thiểu**: FFmpeg, Whisper (CPU) và model Whisper Base, tổng khoảng 240 MB. Có hiện tiến độ tải.
+3. Muốn mạnh hơn thì vào **Cài đặt > Tài nguyên** để tải thêm:
+   - Whisper GPU NVIDIA (~701 MB)
+   - Model Whisper lớn hơn
+   - Bộ dịch trên máy (llama.cpp ~37 MB + Qwen3.5 4B ~2,6 GB hoặc 9B ~5,4 GB)
 
-A5. Đóng gói mang sang máy khác — gói khuyến nghị
-----------------------------------------------------------------
-Tạo 1 folder phát hành gồm:
+   Thiếu gì thì lần chạy đầu app cũng tự tải.
 
-    VideoTranslatorPro\
-    ├── video-translator-pro.exe      (từ build\bin)
-    └── SETUP.txt                     (file này)
+### 3. Sử dụng
 
-Không cần kèm whisper/ffmpeg/model: lần đầu chạy, app tự tải các công
-cụ còn thiếu (FFmpeg, Whisper bản GPU NVIDIA hoặc CPU, model Whisper
-đang chọn) về %LOCALAPPDATA%\VideoTranslatorPro. Có thể tải trước
-hoặc xóa trong Settings > Tài nguyên.
+1. Ở trang chính, **chọn file video** (.mp4 / .mkv) hoặc **dán link YouTube**. Video YouTube được tải về `Videos\VideoTranslatorPro`.
+2. Chọn ngôn ngữ nguồn/đích, phong cách dịch và chế độ phụ đề.
+3. Chạy từng bước hoặc bấm **Chạy tất cả**:
 
-Những thứ KHÔNG bundle được, người dùng phải tự cài (xem phần B):
-  - Python + edge-tts (TTS gọi "python -m edge_tts")
-  - LLM API endpoint (9router/LM Studio/OpenAI-compatible)
+   | Bước | Việc | Kết quả (cùng thư mục với video) |
+   |---|---|---|
+   | 1 | Nhận diện giọng nói | `<video>_original.srt` |
+   | 2 | Dịch | `<video>_translated.srt` |
+   | 3 | Thuyết minh + ghép | `<video>_translated.mp4` |
 
+Trong lúc chạy, các menu được khóa lại. Muốn chỉnh bản dịch thì sửa tay file `_translated.srt` rồi chạy riêng Bước 3.
 
-----------------------------------------------------------------
- [B] PHẦN DÀNH CHO NGƯỜI DÙNG
+### 4. Cài đặt chính
 
+- **Dịch thuật**
+  - *Dịch trên máy* (mặc định): app tự chọn model. Máy có card NVIDIA dùng Qwen3.5 9B, không thì 4B. Lần đầu nạp model mất khoảng 40 giây. Bộ dịch tự tắt khi đóng app và nhường VRAM cho Whisper.
+  - *Dịch qua API*: điền Base URL, tên model và API key, rồi bấm Test.
+- **Giọng đọc**: Edge-TTS (mặc định Hoài My, tốc độ +10%) hoặc Google TTS. Có nút nghe thử.
+- **Tài nguyên**: chia 4 nhóm (Whisper, FFmpeg, model Whisper, bộ dịch trên máy); tải hoặc xóa từng món.
 
-B1. Máy cần có gì
-----------------------------------------------------------------
-1) Windows 10/11 64-bit
-2) WebView2 Runtime — Win 11 có sẵn; Win 10 nếu app không mở được
-   thì app sẽ tự gợi ý cài (hoặc tải tại:
-   https://developer.microsoft.com/microsoft-edge/webview2/ )
-3) Python 3.8+ — tải tại https://www.python.org/downloads/
-   *** Khi cài NHỚ TÍCH Ô "Add Python to PATH" ***
-4) (Tùy chọn) GPU NVIDIA — nếu máy có GPU NVIDIA, app tự động dùng
-   GPU để tăng tốc Bước 1 (nhận diện giọng nói), không cần cấu hình
-   thêm. Máy không có GPU thì dùng CPU bình thường.
-5) Gói giọng đọc — mở CMD/PowerShell chạy:
+Model Whisper: to hơn thì nhận diện chính xác hơn nhưng chậm hơn.
 
-       pip install edge-tts
+| Model | Dung lượng | Ghi chú |
+|---|---|---|
+| Tiny | ~74 MB | Rất nhẹ, kém chính xác |
+| **Base** | ~141 MB | Mặc định, nhẹ, nhanh |
+| Small | ~465 MB | Cân bằng |
+| Medium | ~1,4 GB | Chính xác, chậm nếu không có GPU |
+| Large v3 Turbo | ~1,5 GB | Gần bằng Large v3 mà nhanh hơn nhiều (nên dùng nếu có GPU) |
+| Large v3 | ~2,9 GB | Chính xác nhất, rất nặng |
 
-   (Tùy chọn thêm nếu muốn dùng giọng Google thay Edge:
-       pip install gtts )
+### 5. Dữ liệu lưu ở đâu
 
-B2. Kiểm tra nhanh sau khi cài
-----------------------------------------------------------------
-Mở CMD, gõ từng lệnh — không báo lỗi là OK:
+Mọi thứ nằm trong `%LOCALAPPDATA%\VideoTranslatorPro`. Mỗi máy có cấu hình riêng.
 
-    python --version
-    python -m edge_tts --list-voices
+```
+config.json   cấu hình (kể cả API key, không nằm trong repo)
+tools\        ffmpeg, whisper-cuda / whisper-cpu, llama
+models\       model Whisper (.bin)
+llm\          model dịch (.gguf)
+cache\        giọng đọc đã tạo (dùng lại khi chạy lại)
+```
 
-B3. Cấu hình lần đầu (trong app, mất ~1 phút)
-----------------------------------------------------------------
-Mở app → vào Settings (thanh bên trái):
+### 6. Lỗi thường gặp
 
-1) LLM Translation (dịch thuật):
-   - Base URL : endpoint dạng OpenAI, ví dụ http://localhost:8080/v1
-   - Model    : tên model (vd: gpt-4o, grok-2...)
-   - API Key  : nếu server yêu cầu (không thì để trống)
-   - Bấm nút Test để kiểm tra kết nối.
+| Lỗi | Cách xử lý |
+|---|---|
+| `python not found` / lỗi TTS | Cài lại Python, tích "Add Python to PATH", rồi `pip install edge-tts` |
+| "máy chủ giọng đọc Microsoft không trả về âm thanh" | Máy chủ Edge-TTS chập chờn. App tự thử lại 6 lần; nếu vẫn lỗi lúc rút gọn câu thì giữ câu gốc. Thường không cần làm gì |
+| YouTube báo 403 / lỗi tải | Cài Node.js (hoặc Deno) rồi `pip install -U "yt-dlp[default]"` |
+| `whisper CLI error`, lỗi FFmpeg | Xóa rồi tải lại món đó trong Cài đặt > Tài nguyên |
+| Tải tài nguyên thất bại | Kiểm tra mạng rồi chạy lại; phần đã tải xong được giữ và tải tiếp |
+| Dịch trên máy rất chậm | Máy không có card đồ họa đủ VRAM; chọn Qwen3.5 4B hoặc dịch qua API |
 
-2) Tài nguyên:
-   - Chọn model Whisper (xem B4). Model, FFmpeg và Whisper được tải
-     tự động khi chạy lần đầu, hoặc bấm Tải trong danh sách để tải trước.
+---
 
-3) Giọng đọc (TTS):
-   - Engine Edge, giọng mặc định vi-VN-HoaiMyNeural, tốc độ +20%
-   - Có nút nghe thử trước khi lưu.
+## Dành cho dev
 
-4) Bấm Save Configuration.
+### Yêu cầu
 
-Cấu hình, công cụ và model lưu tại %LOCALAPPDATA%\VideoTranslatorPro
-(config.json, tools\, models\). Nút "Mở thư mục" trong Settings mở đúng chỗ này.
-(mỗi máy cấu hình riêng, mang app sang máy mới thì cấu hình lại).
+- Go 1.26+
+- Wails CLI v2: `go install github.com/wailsapp/wails/v2/cmd/wails@latest`
+- Không cần Node.js: frontend là JS thuần, không có bước build.
 
-B4. Chọn model Whisper nào?
-----------------------------------------------------------------
-Model to hơn = nhận diện chính xác hơn nhưng chậm và tốn RAM hơn.
-Chọn trong Settings > Tài nguyên, đổi lúc nào cũng được (model mới
-sẽ tự tải ở lần chạy sau):
+### Cấu trúc
 
-    Tiny            (~74 MB)   — rất nhanh, độ chính xác thấp, để test
-    Base           (~141 MB)   — mặc định, nhanh, ổn với audio rõ
-    Small          (~465 MB)   — cân bằng cho máy yếu
-    Medium         (~1.4 GB)   — chính xác tốt, tốc độ ổn
-    Large v3 Turbo (~1.5 GB)   — gần bằng Large v3 mà nhanh hơn nhiều
-    Large v3       (~2.9 GB)   — chính xác nhất, chậm, cần máy khỏe
+| Đường dẫn | Nội dung |
+|---|---|
+| `app.go` | Hàm Go bind ra frontend (các bước, kiểm tra hệ thống, cấu hình) |
+| `llm_app.go` | Bật/tắt `llama-server` cho chế độ dịch trên máy |
+| `resources_app.go`, `resources/` | Danh mục tài nguyên + tải (tải tiếp khi đứt), giải nén, xóa |
+| `pipeline/` | Whisper, dịch, TTS, ghép FFmpeg, tải YouTube |
+| `config/` | Đọc/ghi `config.json` trong thư mục dữ liệu |
+| `frontend/dist/` | **Mã nguồn giao diện thật** (`index.html`, `style.css`, `src/main.js`, font/icon trong `vendor/`) |
 
-Nếu máy có GPU NVIDIA: app tự tải bản Whisper chạy GPU (~701 MB),
-Bước 1 nhanh hơn đáng kể so với CPU.
+### Lệnh
 
-B5. Sử dụng
-----------------------------------------------------------------
-1) Bấm vào ô chọn file ở trang chính để chọn video (.mp4 / .mkv).
-2) Chọn ngôn ngữ Nguồn / Đích.
-3) Chạy từng bước hoặc bấm "Chạy tất cả (Run All)":
-   - Bước 1: Nhận diện giọng nói  → tạo <video>_original.srt
-   - Bước 2: Dịch thuật           → tạo <video>_translated.srt
-   - Bước 3: Thuyết minh + ghép   → tạo <video>_translated.mp4
-4) File kết quả nằm CÙNG THƯ MỤC với video gốc.
+```
+wails dev                         # chạy dev, tự build lại khi sửa .go
+go test ./...                     # test
+go test -tags live ./resources    # test tải thật từ mạng
+wails build -webview2 embed       # build -> build\bin\video-translator-pro.exe
+```
 
-Mẹo: đã chạy xong Bước 1/2 rồi thì lần sau chỉ cần chạy lại bước
-sau đó (vd sửa file .srt dịch bằng tay rồi chạy riêng Bước 3).
-
-B6. Lỗi thường gặp
-----------------------------------------------------------------
-- "TTS Error / python not found"
-    → Python chưa cài hoặc chưa tích "Add to PATH". Cài lại Python.
-- "whisper CLI error"
-    → Thử xóa rồi tải lại Whisper / model trong Settings > Tài nguyên.
-- "ffprobe error" / lỗi FFmpeg
-    → Xóa rồi tải lại FFmpeg trong Settings > Tài nguyên.
-- Tải công cụ/model thất bại
-    → Kiểm tra mạng rồi chạy lại; phần đã tải xong không phải tải lại.
-- "API Error" khi Test LLM
-    → Server LLM chưa chạy / sai Base URL / sai API key.
-- Dịch bị chậm
-    → Bình thường: app dịch theo lô 40 dòng, video dài sẽ lâu.
+Frontend được nhúng vào exe, nên khi phát hành chỉ cần mang file `video-translator-pro.exe` (và `SETUP.txt`).
