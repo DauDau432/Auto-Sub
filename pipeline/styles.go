@@ -22,11 +22,18 @@ const MemoryDelimiter = "###MEMORY###"
 // GlobalRules là các quy tắc bắt buộc áp dụng cho MỌI phong cách.
 const GlobalRules = `QUY TẮC BẮT BUỘC (áp dụng cho mọi phong cách):
 1. LỖI ASR (NHẬN DẠNG GIỌNG NÓI): phụ đề nguồn do AI nghe tự động nên hay sai. Tự suy luận theo ngữ cảnh để sửa lỗi đồng âm (tiếng Trung 同音字), tiếng Hàn mất đuôi câu, tiếng Nhật nghe nhầm. Tự sửa lỗi chính tả/dấu thanh tiếng Việt.
-2. ĐỊNH DẠNG: giữ nguyên số dòng và thứ tự index. Không gộp, không tách, không thêm bớt dòng. Viết hoa đầu câu, dùng dấu chấm/phẩy hợp lý.
+2. ĐỊNH DẠNG: giữ nguyên số dòng và thứ tự index. Không gộp, không tách, không thêm bớt dòng, không để dòng nào rỗng. Viết hoa đầu câu.
+   CÂU BỊ CẮT NGANG: phụ đề nguồn hay cắt một câu thành nhiều dòng liên tiếp. Hãy ĐỌC CẢ CỤM để hiểu trọn câu trước khi dịch; các dòng liên tiếp khi đọc nối nhau phải thành một câu tiếng Việt đúng ngữ pháp, tự nhiên (được phép chuyển vài chữ sang dòng kề bên để câu xuôi, nhưng mỗi dòng vẫn giữ phần nghĩa tương ứng).
 3. CON SỐ & ĐƠN VỊ: 万 (Vạn) → nhân 10.000 (10万 = 100.000); 亿 (Ức) → nhân 100.000.000 (1亿 = 100 triệu); đổi đơn vị đo sang hệ phổ thông khi cần (斤 → cân/kg tùy ngữ cảnh).
 4. TUYỆT ĐỐI CẤM: dịch kiểu Convert/Quick-trans thô cứng ("Này là gì thế" thay vì "Cái này là cái gì"). Không để sót bất kỳ ký tự Trung/Nhật/Hàn chưa dịch.
 5. THÀNH NGỮ: ưu tiên thành ngữ/khẩu ngữ tương đương trong ngôn ngữ đích thay vì dịch từng chữ.
-6. NHẤT QUÁN: tên riêng, chức danh, thuật ngữ phải giống nhau xuyên suốt toàn bộ video.`
+6. NHẤT QUÁN: tên riêng, chức danh, thuật ngữ phải giống nhau xuyên suốt toàn bộ video.
+7. BẢN DỊCH ĐỂ ĐỌC THUYẾT MINH (lồng tiếng), không phải để đọc chữ:
+   - Dùng văn nói tự nhiên như người Việt nói chuyện, câu ngắn gọn, dễ nghe; tránh câu dài nhiều mệnh đề lồng nhau, tránh từ Hán Việt khó đọc khi có từ thuần Việt tương đương.
+   - Dấu câu quyết định chỗ ngắt hơi: dấu phẩy ở chỗ cần ngừng lấy hơi, kết thúc câu bằng dấu chấm/chấm hỏi/chấm than. Câu chưa hết ở dòng này thì KHÔNG đặt dấu chấm cuối dòng.
+   - Trường "dur" (nếu có) là số giây của dòng; bản dịch phải đọc kịp trong khoảng đó (ước chừng 4-5 tiếng/giây). Lược bớt từ đệm, từ lặp nếu cần, nhưng không bỏ ý chính.
+   - Chú thích âm thanh trong ngoặc như [Nhạc], (tiếng cười) thì giữ nguyên trong ngoặc, không biến thành lời thoại.
+8. NGỮ CẢNH: nếu có "các dòng ngay trước cụm này", dùng chúng để nối mạch câu, giữ xưng hô; tuyệt đối không đưa các dòng đó vào output.`
 
 // builtinStyles là danh sách phong cách có sẵn, lấy từ file "ý tưởng.txt".
 var builtinStyles = []TranslationStyle{

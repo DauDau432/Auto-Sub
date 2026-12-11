@@ -3,6 +3,7 @@ package pipeline
 import (
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -141,8 +142,13 @@ func stillOverflowsAtMaxSpeed(seg TTSSegment, cfg *config.AppConfig) (overBudget
 	return 0, budgetMs
 }
 
+// burnSubStyle là kiểu chữ khi đốt cứng phụ đề (Arial có đủ dấu tiếng Việt)
+const burnSubStyle = "Fontname=Arial,FontSize=20,BorderStyle=1,Outline=1.5,Shadow=0,MarginV=18"
+
 // MixAudio lấy video gốc + các đoạn TTS và ghép lại thành video hoàn chỉnh.
-func MixAudio(videoPath string, segments []TTSSegment, outputPath string, workspace string, cfg *config.AppConfig, logFn func(string, string)) error {
+// subtitlePath là file .srt bản dịch, chỉ dùng khi cfg.SubtitleMode là "soft" (gắn kèm, bật/tắt được
+// trong trình phát) hoặc "burn" (đốt cứng vào hình, phải encode lại video). Mặc định "none": không gắn.
+func MixAudio(videoPath string, segments []TTSSegment, outputPath string, workspace string, subtitlePath string, cfg *config.AppConfig, logFn func(string, string)) error {
 	logFn("step", "Đang ghép âm thanh thuyết minh vào video gốc")
 
 	ffmpegPath := cfg.FFmpegPath
@@ -259,17 +265,54 @@ func MixAudio(videoPath string, segments []TTSSegment, outputPath string, worksp
 		finalFilter.WriteString("[a0][voice]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[out_a]")
 	}
 
+	videoMap := "0:v"
+	videoCodec := []string{"-c:v", "copy"}
+	var subArgs []string
+	cmdDir := ""
+	subMode := cfg.SubtitleMode
+	if subtitlePath == "" || !FileExists(subtitlePath) {
+		subMode = "none"
+	}
+	switch subMode {
+	case "soft":
+		logFn("info", "Gắn phụ đề bản dịch vào video (phụ đề mềm, có thể bật/tắt trong trình phát)")
+		args = append(args, "-i", subtitlePath)
+		subArgs = []string{"-map", fmt.Sprintf("%d:s", len(batchOutputs)+1), "-c:s", "mov_text"}
+	case "burn":
+		logFn("info", "Đốt cứng phụ đề vào hình (phải encode lại video nên sẽ lâu hơn)")
+		// Bộ lọc subtitles khó escape đường dẫn Windows (ổ đĩa "C:", dấu \) -> chép file vào workspace
+		// rồi chạy ffmpeg ngay trong thư mục đó để chỉ cần tên file trần.
+		data, err := os.ReadFile(subtitlePath)
+		if err != nil {
+			return fmt.Errorf("không đọc được file phụ đề: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(workspace, "subs.srt"), data, 0644); err != nil {
+			return fmt.Errorf("không chép được file phụ đề: %v", err)
+		}
+		finalFilter.WriteString(";\n[0:v]subtitles=subs.srt:force_style='" + burnSubStyle + "'[vout]")
+		videoMap = "[vout]"
+		videoCodec = []string{"-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"}
+		cmdDir = workspace
+		// Đường dẫn ffmpeg tương đối sẽ hỏng khi đổi thư mục chạy -> chuyển thành tuyệt đối
+		if strings.ContainsAny(ffmpegPath, `/\`) {
+			if abs, err := filepath.Abs(ffmpegPath); err == nil {
+				ffmpegPath = abs
+			}
+		}
+	}
+
 	args = append(args,
 		"-filter_complex", finalFilter.String(),
-		"-map", "0:v",
+		"-map", videoMap,
 		"-map", "[out_a]",
-		"-c:v", "copy",
-		"-c:a", "aac",
-		"-y",
-		outputPath,
 	)
+	args = append(args, videoCodec...)
+	args = append(args, "-c:a", "aac")
+	args = append(args, subArgs...)
+	args = append(args, "-y", outputPath)
 
 	cmd := NewCmd(ffmpegPath, args...)
+	cmd.Dir = cmdDir
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {

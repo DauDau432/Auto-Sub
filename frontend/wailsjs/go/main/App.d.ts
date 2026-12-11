@@ -4,17 +4,31 @@ import {main} from '../models';
 import {config} from '../models';
 import {pipeline} from '../models';
 
+export function CancelDownload():Promise<void>;
+
 export function CheckSystem():Promise<Array<main.CheckResult>>;
 
 export function DeleteCustomStyle(arg1:string):Promise<void>;
+
+export function DeleteResource(arg1:string):Promise<void>;
+
+export function DownloadResource(arg1:string):Promise<void>;
+
+export function DownloadResources(arg1:Array<string>):Promise<void>;
+
+export function DownloadYouTube(arg1:string):Promise<string>;
 
 export function GetBuiltinStylePrompt(arg1:string):Promise<string>;
 
 export function GetConfig():Promise<config.AppConfig>;
 
+export function GetDataDir():Promise<string>;
+
 export function GetPipelineStatus(arg1:string):Promise<main.PipelineStatus>;
 
 export function GetProjectState(arg1:string):Promise<pipeline.ProjectState>;
+
+export function ListResources():Promise<Array<main.ResourceInfo>>;
 
 export function ListStyles():Promise<Array<pipeline.TranslationStyle>>;
 
@@ -22,11 +36,9 @@ export function ListVoices(arg1:boolean):Promise<Array<pipeline.Voice>>;
 
 export function ListVoicesForLanguage(arg1:string):Promise<Array<pipeline.Voice>>;
 
-export function OpenExecutableDialog():Promise<string>;
+export function OpenDataDir():Promise<void>;
 
 export function OpenFileDialog():Promise<string>;
-
-export function OpenModelDialog():Promise<string>;
 
 export function PreviewVoice(arg1:string,arg2:string,arg3:string):Promise<string>;
 

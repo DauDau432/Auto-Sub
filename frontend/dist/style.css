@@ -304,6 +304,7 @@ select { font-family: inherit; }
 textarea { font-family: inherit; resize: vertical; }
 input:focus, select:focus, textarea:focus { border-color: var(--accent-cyan); }
 input::placeholder, textarea::placeholder { color: var(--text-muted); }
+input:disabled, select:disabled, textarea:disabled { opacity: 0.5; cursor: not-allowed; }
 option, optgroup { background: #14141f; color: white; font-style: normal; }
 
 /* ===== TOGGLE SWITCH ===== */

@@ -27,11 +27,13 @@ func main() {
 		MinWidth: 1024,
 		MinHeight: 680,
 		Frameless: true, // Custom titlebar support
+		WindowStartState: options.Maximised, // Mở to hết màn hình (vẫn thấy taskbar), bấm nút thu nhỏ để về 1280x800
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
 		BackgroundColour: &options.RGBA{R: 10, G: 10, B: 15, A: 255}, // Cyberpunk Dark base
 		OnStartup:        app.startup,
+		OnShutdown:       app.shutdown,
 		Bind: []interface{}{
 			app,
 		},

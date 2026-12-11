@@ -3,6 +3,7 @@ package pipeline
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"video-translator-pro/config"
 )
@@ -55,7 +56,8 @@ func RunWhisper(audioPath string, srcLang string, workspace string, cfg *config.
 		logFn("step", fmt.Sprintf("Đang nhận diện giọng nói bằng Whisper (Model: %s) [CPU]", filepath.Base(modelFile)))
 	}
 
-	args := []string{"-m", modelFile, "-f", audioPath, "-osrt", "-l", srcLang, "-nf", "-ml", "100"}
+	// -sow: không cắt giữa từ; -mc 0: không lấy câu trước làm gợi ý → tránh Whisper kẹt vòng lặp lặp câu.
+	args := []string{"-m", modelFile, "-f", audioPath, "-osrt", "-l", srcLang, "-nf", "-ml", "100", "-sow", "-mc", "0"}
 	if !useGPU {
 		args = append(args, "-ng") // không có GPU backend → tắt tường minh để tránh lỗi/cảnh báo
 	}
@@ -73,5 +75,70 @@ func RunWhisper(audioPath string, srcLang string, workspace string, cfg *config.
 		return "", fmt.Errorf("whisper completed but SRT file not found at: %s\nLog: %s", expectedSRTPath, string(output))
 	}
 
+	// Whisper hay "bịa" lặp đi lặp lại một câu khi gặp nhạc nền → bỏ các câu lặp.
+	if entries, err := ParseSRT(expectedSRTPath); err == nil {
+		changed := false
+		for i := range entries {
+			if c := collapseRepeats(entries[i].Text); c != entries[i].Text {
+				entries[i].Text = c
+				changed = true
+			}
+		}
+		cleaned := dropRepeatedLines(entries)
+		if len(cleaned) < len(entries) {
+			logFn("info", fmt.Sprintf("Bỏ %d dòng Whisper lặp lại (thường do nhạc nền)", len(entries)-len(cleaned)))
+			changed = true
+		}
+		if changed {
+			if err := WriteSRT(expectedSRTPath, cleaned); err != nil {
+				return "", err
+			}
+		}
+	}
+
 	return expectedSRTPath, nil
+}
+
+// dropRepeatedLines gộp các chuỗi từ 3 dòng liên tiếp trùng nội dung trở lên
+// (dấu hiệu Whisper bịa lời khi gặp nhạc) thành 1 dòng duy nhất. Lặp 2 lần vẫn giữ.
+func dropRepeatedLines(entries []SubtitleEntry) []SubtitleEntry {
+	out := make([]SubtitleEntry, 0, len(entries))
+	for i := 0; i < len(entries); {
+		j := i + 1
+		key := strings.TrimSpace(entries[i].Text)
+		for j < len(entries) && strings.TrimSpace(entries[j].Text) == key {
+			j++
+		}
+		if j-i >= 3 {
+			out = append(out, entries[i])
+		} else {
+			out = append(out, entries[i:j]...)
+		}
+		i = j
+	}
+	return out
+}
+
+// collapseRepeats rút gọn cụm 1–4 ký tự lặp liên tiếp từ 4 lần trở lên trong một dòng
+// (vd "偶像偶像偶像偶像…" → "偶像偶像"). Dòng như vậy là Whisper bịa và làm LLM dịch bị kẹt.
+func collapseRepeats(s string) string {
+	r := []rune(s)
+	for n := 1; n <= 4; n++ {
+		out := make([]rune, 0, len(r))
+		for i := 0; i < len(r); {
+			k := 1
+			for i+(k+1)*n <= len(r) && string(r[i+k*n:i+(k+1)*n]) == string(r[i:i+n]) {
+				k++
+			}
+			if k >= 4 {
+				out = append(out, r[i:i+2*n]...)
+				i += k * n
+			} else {
+				out = append(out, r[i])
+				i++
+			}
+		}
+		r = out
+	}
+	return string(r)
 }

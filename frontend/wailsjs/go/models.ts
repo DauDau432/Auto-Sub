@@ -22,13 +22,12 @@ export namespace config {
 	    llm_base_url: string;
 	    llm_model: string;
 	    llm_api_key: string;
-	    whisper_path: string;
-	    ffmpeg_path: string;
-	    ffprobe_path: string;
+	    translate_engine: string;
+	    local_llm_model: string;
 	    tts_engine: string;
 	    tts_voice: string;
 	    tts_rate: string;
-	    whisper_model_path: string;
+	    whisper_model: string;
 	    translation_style: string;
 	    custom_styles: CustomStyle[];
 	    tts_pitch: string;
@@ -39,6 +38,7 @@ export namespace config {
 	    voice_volume: number;
 	    ducking_enabled: boolean;
 	    cache_enabled: boolean;
+	    subtitle_mode: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppConfig(source);
@@ -49,13 +49,12 @@ export namespace config {
 	        this.llm_base_url = source["llm_base_url"];
 	        this.llm_model = source["llm_model"];
 	        this.llm_api_key = source["llm_api_key"];
-	        this.whisper_path = source["whisper_path"];
-	        this.ffmpeg_path = source["ffmpeg_path"];
-	        this.ffprobe_path = source["ffprobe_path"];
+	        this.translate_engine = source["translate_engine"];
+	        this.local_llm_model = source["local_llm_model"];
 	        this.tts_engine = source["tts_engine"];
 	        this.tts_voice = source["tts_voice"];
 	        this.tts_rate = source["tts_rate"];
-	        this.whisper_model_path = source["whisper_model_path"];
+	        this.whisper_model = source["whisper_model"];
 	        this.translation_style = source["translation_style"];
 	        this.custom_styles = this.convertValues(source["custom_styles"], CustomStyle);
 	        this.tts_pitch = source["tts_pitch"];
@@ -66,6 +65,7 @@ export namespace config {
 	        this.voice_volume = source["voice_volume"];
 	        this.ducking_enabled = source["ducking_enabled"];
 	        this.cache_enabled = source["cache_enabled"];
+	        this.subtitle_mode = source["subtitle_mode"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -96,6 +96,8 @@ export namespace main {
 	    ok: boolean;
 	    detail: string;
 	    hint: string;
+	    resource_id?: string;
+	    size_mb?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new CheckResult(source);
@@ -107,6 +109,8 @@ export namespace main {
 	        this.ok = source["ok"];
 	        this.detail = source["detail"];
 	        this.hint = source["hint"];
+	        this.resource_id = source["resource_id"];
+	        this.size_mb = source["size_mb"];
 	    }
 	}
 	export class PipelineStatus {
@@ -123,6 +127,30 @@ export namespace main {
 	        this.step1_done = source["step1_done"];
 	        this.step2_done = source["step2_done"];
 	        this.step3_done = source["step3_done"];
+	    }
+	}
+	export class ResourceInfo {
+	    id: string;
+	    group: string;
+	    name: string;
+	    desc: string;
+	    size_mb: number;
+	    installed: boolean;
+	    in_use: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ResourceInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.group = source["group"];
+	        this.name = source["name"];
+	        this.desc = source["desc"];
+	        this.size_mb = source["size_mb"];
+	        this.installed = source["installed"];
+	        this.in_use = source["in_use"];
 	    }
 	}
 

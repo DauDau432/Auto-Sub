@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // CustomStyle là phong cách dịch do người dùng tự tạo trong Cài đặt
@@ -21,16 +22,22 @@ type AppConfig struct {
 	LLMModel   string `json:"llm_model"`
 	LLMAPIKey  string `json:"llm_api_key"`
 
-	// Tool Paths (can be empty if in system PATH)
-	WhisperPath  string `json:"whisper_path"`
-	FFmpegPath   string `json:"ffmpeg_path"`
-	FFprobePath  string `json:"ffprobe_path"` // thường cùng thư mục ffmpeg
+	// Cách dịch: "local" (model chạy trên máy bằng llama.cpp, miễn phí) | "api" (LLM Proxy ở trên)
+	TranslateEngine string `json:"translate_engine"`
+	LocalLLMModel   string `json:"local_llm_model"` // ID model dịch trên máy (package resources), trống = app tự chọn theo máy
+
+	// Đường dẫn công cụ: không lưu vào file, app tự điền lúc chạy
+	// từ các công cụ đã tải trong thư mục dữ liệu (xem package resources).
+	WhisperPath      string `json:"-"`
+	FFmpegPath       string `json:"-"`
+	FFprobePath      string `json:"-"`
+	WhisperModelPath string `json:"-"`
 
 	// App Preferences
-	TTSEngine        string `json:"tts_engine"`         // "edge" or "google"
-	TTSVoice         string `json:"tts_voice"`          // e.g. "vi-VN-HoaiMyNeural"
-	TTSRate          string `json:"tts_rate"`           // e.g. "+20%", "-10%"
-	WhisperModelPath string `json:"whisper_model_path"` // e.g. path to .bin model file
+	TTSEngine    string `json:"tts_engine"`    // "edge" or "google"
+	TTSVoice     string `json:"tts_voice"`     // e.g. "vi-VN-HoaiMyNeural"
+	TTSRate      string `json:"tts_rate"`      // e.g. "+20%", "-10%"
+	WhisperModel string `json:"whisper_model"` // ID model Whisper: tiny, base, small, medium, large-v3-turbo, large-v3
 
 	// --- Phong cách dịch ---
 	TranslationStyle string        `json:"translation_style"` // ID phong cách đang chọn
@@ -41,7 +48,7 @@ type AppConfig struct {
 	TTSVolume string `json:"tts_volume"` // edge-tts --volume, vd "+0%"
 
 	// --- Căn thời lượng ---
-	TTSMaxSpeed      float64 `json:"tts_max_speed"`     // Tốc độ tua tối đa khi câu đọc dài hơn slot (vd 1.6)
+	TTSMaxSpeed      float64 `json:"tts_max_speed"`      // Tốc độ tua tối đa khi câu đọc dài hơn slot (vd 1.3; cao hơn nghe như tua băng)
 	TTSAllowOverflow bool    `json:"tts_allow_overflow"` // Cho phép đọc tràn sang khoảng lặng phía sau thay vì tua nhanh
 
 	// --- Trộn âm thanh ---
@@ -51,19 +58,21 @@ type AppConfig struct {
 
 	// --- Cache ---
 	CacheEnabled bool `json:"cache_enabled"` // Giữ lại file audio TTS để lần sau không tạo lại
+
+	// --- Phụ đề trong video xuất ra ---
+	SubtitleMode string `json:"subtitle_mode"` // "none" (mặc định, chỉ thuyết minh) | "soft" (gắn kèm, bật/tắt được) | "burn" (đốt cứng vào hình)
 }
 
 func defaults() *AppConfig {
 	return &AppConfig{
-		LLMBaseURL:       "",
-		LLMModel:         "",
-		LLMAPIKey:        "", // Some proxies don't need a key
-		WhisperPath:      "whisper-cli.exe",
-		FFmpegPath:       "ffmpeg",
-		TTSEngine:        "edge",
-		TTSVoice:         "vi-VN-HoaiMyNeural",
-		TTSRate:          "+20%",
-		WhisperModelPath: "",
+		LLMBaseURL: "",
+		LLMModel:   "",
+		LLMAPIKey:  "", // Some proxies don't need a key
+
+		TranslateEngine: "local",
+		TTSEngine:       "edge",
+		TTSVoice:        "vi-VN-HoaiMyNeural",
+		TTSRate:         "+10%",
 
 		TranslationStyle: "default",
 		CustomStyles:     []CustomStyle{},
@@ -71,7 +80,7 @@ func defaults() *AppConfig {
 		TTSPitch:  "+0Hz",
 		TTSVolume: "+0%",
 
-		TTSMaxSpeed:      1.6,
+		TTSMaxSpeed:      1.3,
 		TTSAllowOverflow: true,
 
 		OriginalVolume: 0.15,
@@ -79,18 +88,14 @@ func defaults() *AppConfig {
 		DuckingEnabled: true,
 
 		CacheEnabled: true,
+
+		SubtitleMode: "none",
 	}
 }
 
 // applyDefaults điền giá trị mặc định cho các trường bị thiếu trong file config cũ
 func applyDefaults(cfg *AppConfig) {
 	d := defaults()
-	if cfg.WhisperPath == "" {
-		cfg.WhisperPath = d.WhisperPath
-	}
-	if cfg.FFmpegPath == "" {
-		cfg.FFmpegPath = d.FFmpegPath
-	}
 	if cfg.TTSEngine == "" {
 		cfg.TTSEngine = d.TTSEngine
 	}
@@ -106,7 +111,6 @@ func applyDefaults(cfg *AppConfig) {
 	if cfg.CustomStyles == nil {
 		cfg.CustomStyles = []CustomStyle{}
 	}
-	// FFprobePath: nếu rỗng thì để rỗng (ffmpeg.go tự suy ra từ thư mục ffmpeg)
 	if cfg.TTSPitch == "" {
 		cfg.TTSPitch = d.TTSPitch
 	}
@@ -122,17 +126,27 @@ func applyDefaults(cfg *AppConfig) {
 	if cfg.VoiceVolume <= 0 {
 		cfg.VoiceVolume = d.VoiceVolume
 	}
+	if cfg.TranslateEngine != "local" && cfg.TranslateEngine != "api" {
+		// Cấu hình cũ đã điền LLM Proxy thì giữ nguyên cách dịch qua API
+		cfg.TranslateEngine = "local"
+		if cfg.LLMBaseURL != "" {
+			cfg.TranslateEngine = "api"
+		}
+	}
+	if cfg.SubtitleMode != "soft" && cfg.SubtitleMode != "burn" {
+		cfg.SubtitleMode = d.SubtitleMode
+	}
 }
 
-// GetConfigDir returns the directory where config should be saved
-func GetConfigDir() (string, error) {
-	appData, err := os.UserConfigDir()
+// DataDir là thư mục chứa cấu hình, công cụ và model của app:
+// %LOCALAPPDATA%\VideoTranslatorPro
+func DataDir() (string, error) {
+	base, err := os.UserCacheDir()
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(appData, "VideoTranslatorPro")
-	err = os.MkdirAll(dir, 0755)
-	if err != nil {
+	dir := filepath.Join(base, "VideoTranslatorPro")
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", err
 	}
 	return dir, nil
@@ -140,35 +154,75 @@ func GetConfigDir() (string, error) {
 
 // GetConfigPath returns the full path to config.json
 func GetConfigPath() (string, error) {
-	dir, err := GetConfigDir()
+	dir, err := DataDir()
 	if err != nil {
 		return "", err
 	}
 	return filepath.Join(dir, "config.json"), nil
 }
 
-// Load reads the config from disk, or returns default if not found
-func Load() *AppConfig {
-	defaultCfg := defaults()
+// legacyConfigPath là nơi các bản cũ lưu config: %APPDATA%\VideoTranslatorPro\config.json
+func legacyConfigPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "VideoTranslatorPro", "config.json")
+}
 
+// Load reads the config from disk, or returns default if not found.
+// Lần đầu chạy bản mới: chép cấu hình từ chỗ cũ sang (file cũ giữ nguyên).
+func Load() *AppConfig {
 	path, err := GetConfigPath()
 	if err != nil {
-		return defaultCfg
+		return defaults()
 	}
+	if cfg, err := readFile(path); err == nil {
+		return cfg
+	}
+	legacy := legacyConfigPath()
+	if legacy == "" {
+		return defaults()
+	}
+	cfg, err := readFile(legacy)
+	if err != nil {
+		return defaults()
+	}
+	cfg.WhisperModel = legacyModelID(legacy)
+	Save(cfg)
+	return cfg
+}
 
+func readFile(path string) (*AppConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return defaultCfg // File doesn't exist or can't be read
+		return nil, err
 	}
-
 	var cfg AppConfig
-	err = json.Unmarshal(data, &cfg)
-	if err != nil {
-		return defaultCfg
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return nil, err
 	}
-
 	applyDefaults(&cfg)
-	return &cfg
+	return &cfg, nil
+}
+
+// legacyModelID đổi đường dẫn model cũ (vd ...\ggml-large-v3.bin) thành ID model ("large-v3")
+func legacyModelID(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var old struct {
+		WhisperModelPath string `json:"whisper_model_path"`
+	}
+	if json.Unmarshal(data, &old) != nil {
+		return ""
+	}
+	name := filepath.Base(strings.ReplaceAll(old.WhisperModelPath, "\\", "/"))
+	if !strings.HasPrefix(name, "ggml-") || !strings.HasSuffix(name, ".bin") {
+		return ""
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(name, "ggml-"), ".bin")
 }
 
 // Save writes the config to disk

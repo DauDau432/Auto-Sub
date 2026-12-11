@@ -18,6 +18,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"video-translator-pro/config"
 	"video-translator-pro/pipeline"
+	"video-translator-pro/resources"
 )
 
 // App struct
@@ -26,6 +27,9 @@ type App struct {
 	config    *config.AppConfig
 	isRunning bool
 	mu        sync.Mutex
+	dlCancel  context.CancelFunc // hủy lượt tải tài nguyên đang chạy
+	llm       *localLLM          // llama-server đang chạy (dịch trên máy), nil nếu chưa bật
+	llmMu     sync.Mutex
 }
 
 // NewApp creates a new App application struct
@@ -57,7 +61,13 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	// Load config on startup
 	a.config = config.Load()
+	a.applyToolPaths()
 	runtime.LogInfo(ctx, "Video Translator Pro Started")
+}
+
+// shutdown tắt llama-server khi đóng app
+func (a *App) shutdown(ctx context.Context) {
+	a.stopLLM()
 }
 
 // GetConfig returns the current configuration to the frontend
@@ -70,7 +80,11 @@ func (a *App) GetConfig() *config.AppConfig {
 
 // SaveConfig saves the configuration from the frontend
 func (a *App) SaveConfig(cfg *config.AppConfig) error {
+	if old := a.GetConfig(); old.TranslateEngine != cfg.TranslateEngine || old.LocalLLMModel != cfg.LocalLLMModel {
+		a.stopLLM()
+	}
 	a.config = cfg
+	a.applyToolPaths()
 	return config.Save(cfg)
 }
 
@@ -177,46 +191,37 @@ func (a *App) OpenFileDialog() string {
 	return filepath
 }
 
-// OpenExecutableDialog opens a native file dialog for executable files (.exe)
-func (a *App) OpenExecutableDialog() string {
-	filepath, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "Select Executable File",
-		Filters: []runtime.FileFilter{
-			{
-				DisplayName: "Executable Files (*.exe)",
-				Pattern: "*.exe",
-			},
-			{
-				DisplayName: "All Files (*.*)",
-				Pattern: "*.*",
-			},
-		},
-	})
-	if err != nil {
-		return ""
+// DownloadYouTube tải video từ link YouTube về thư mục Videos\VideoTranslatorPro của người dùng
+// và trả về đường dẫn file .mp4 để dùng như video chọn từ máy.
+func (a *App) DownloadYouTube(url string) (string, error) {
+	url = strings.TrimSpace(url)
+	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+		return "", fmt.Errorf("link không hợp lệ (phải bắt đầu bằng http:// hoặc https://)")
 	}
-	return filepath
-}
+	if !a.tryAcquire() {
+		return "", fmt.Errorf("đang có tác vụ khác chạy, vui lòng đợi xong")
+	}
+	defer a.release()
 
-// OpenModelDialog opens a native file dialog for Whisper model files (.bin)
-func (a *App) OpenModelDialog() string {
-	filepath, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "Select Whisper Model (.bin)",
-		Filters: []runtime.FileFilter{
-			{
-				DisplayName: "Model Files (*.bin)",
-				Pattern: "*.bin",
-			},
-			{
-				DisplayName: "All Files (*.*)",
-				Pattern: "*.*",
-			},
-		},
-	})
+	home, err := os.UserHomeDir()
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return filepath
+	outDir := filepath.Join(home, "Videos", "VideoTranslatorPro")
+	if err := a.ensureTools(false); err != nil {
+		a.emitLog("error", err.Error())
+		return "", err
+	}
+	a.emitLog("step", "Đang tải video từ link: "+url)
+	a.emitProgress(0)
+	path, err := pipeline.DownloadYouTube(url, outDir, a.GetConfig().FFmpegPath, a.emitLog, a.emitProgress)
+	if err != nil {
+		a.emitLog("error", err.Error())
+		return "", err
+	}
+	a.emitProgress(100)
+	a.emitLog("success", "Đã tải xong: "+path)
+	return path, nil
 }
 
 // PipelineStatus trả về trạng thái các bước cho frontend
@@ -252,6 +257,11 @@ func (a *App) RunStep1_Whisper(filePath, srcLang string) {
 		runtime.EventsEmit(a.ctx, "step:start", 1)
 		a.emitProgress(0)
 		a.emitLog("highlight", "═══ Bước 1: Nhận diện giọng nói ═══")
+		if err := a.ensureTools(true); err != nil {
+			a.emitLog("error", err.Error())
+			runtime.EventsEmit(a.ctx, "step:done", map[string]interface{}{"step": 1, "status": "error"})
+			return
+		}
 
 		originalSrtPath := filePath + "_original.srt"
 		if pipeline.FileExists(originalSrtPath) {
@@ -278,6 +288,7 @@ func (a *App) RunStep1_Whisper(filePath, srcLang string) {
 		a.emitProgress(30)
 
 		a.emitLog("step", "Đang nhận diện giọng nói bằng Whisper")
+		a.stopLLM() // nhường VRAM cho Whisper
 		srtPath, err := pipeline.RunWhisper(audioPath, srcLang, workspace, a.config, a.emitLog)
 		if err != nil {
 			a.emitLog("error", "Lỗi Whisper: "+err.Error())
@@ -348,8 +359,14 @@ func (a *App) RunStep2_Translate(filePath, srcLang, tgtLang, styleID string) {
 			a.emitLog("info", "Phong cách dịch đã thay đổi, đang dịch lại từ đầu.")
 		}
 
+		tcfg, err := a.translateConfig()
+		if err != nil {
+			a.emitLog("error", err.Error())
+			runtime.EventsEmit(a.ctx, "step:done", map[string]interface{}{"step": 2, "status": "error"})
+			return
+		}
 		a.emitLog("step", "Đang dịch thuật phụ đề")
-		_, err = pipeline.TranslateSubtitles(entries, srcLang, tgtLang, a.config, translatedSrtPath, style, a.emitLog, a.emitProgress)
+		_, err = pipeline.TranslateSubtitles(entries, srcLang, tgtLang, tcfg, translatedSrtPath, style, videoTitle(filePath), a.emitLog, a.emitProgress)
 		if err != nil {
 			a.emitLog("error", "Lỗi dịch thuật: "+err.Error())
 			runtime.EventsEmit(a.ctx, "step:done", map[string]interface{}{"step": 2, "status": "error"})
@@ -384,6 +401,11 @@ func (a *App) RunStep3_TTS(filePath, tgtLang string) {
 		runtime.EventsEmit(a.ctx, "step:start", 3)
 		a.emitProgress(0)
 		a.emitLog("highlight", "═══ Bước 3: Tạo thuyết minh & ghép video ═══")
+		if err := a.ensureTools(false); err != nil {
+			a.emitLog("error", err.Error())
+			runtime.EventsEmit(a.ctx, "step:done", map[string]interface{}{"step": 3, "status": "error"})
+			return
+		}
 
 		translatedSrtPath := filePath + "_translated.srt"
 		if !pipeline.FileExists(translatedSrtPath) {
@@ -409,7 +431,13 @@ func (a *App) RunStep3_TTS(filePath, tgtLang string) {
 
 		st := pipeline.LoadProjectState(filePath)
 
-		segments, err := pipeline.GenerateTTS(translatedEntries, tgtLang, filePath, a.config, st, a.emitLog, a.emitProgress)
+		tcfg, err := a.translateConfig() // để rút gọn câu quá dài
+		if err != nil {
+			a.emitLog("error", err.Error())
+			runtime.EventsEmit(a.ctx, "step:done", map[string]interface{}{"step": 3, "status": "error"})
+			return
+		}
+		segments, err := pipeline.GenerateTTS(translatedEntries, tgtLang, filePath, tcfg, st, a.emitLog, a.emitProgress)
 		if err != nil {
 			a.emitLog("error", "Lỗi tạo thuyết minh: "+err.Error())
 			runtime.EventsEmit(a.ctx, "step:done", map[string]interface{}{"step": 3, "status": "error"})
@@ -417,10 +445,9 @@ func (a *App) RunStep3_TTS(filePath, tgtLang string) {
 		}
 		pipeline.SaveProjectState(st)
 
-		a.emitLog("step", "Đang ghép âm thanh thuyết minh vào video gốc")
 		a.emitProgress(85)
 		outVideoPath := filePath + "_translated.mp4"
-		err = pipeline.MixAudio(filePath, segments, outVideoPath, workspace, a.config, a.emitLog)
+		err = pipeline.MixAudio(filePath, segments, outVideoPath, workspace, translatedSrtPath, a.config, a.emitLog)
 		if err != nil {
 			a.emitLog("error", "Lỗi ghép video: "+err.Error())
 			runtime.EventsEmit(a.ctx, "step:done", map[string]interface{}{"step": 3, "status": "error"})
@@ -472,6 +499,12 @@ func (a *App) StartPipeline(filePath, srcLang, tgtLang string, voiceover bool, s
 		originalSrtPath := filePath + "_original.srt"
 		translatedSrtPath := filePath + "_translated.srt"
 
+		if err := a.ensureTools(!pipeline.FileExists(originalSrtPath)); err != nil {
+			a.emitLog("error", err.Error())
+			runtime.EventsEmit(a.ctx, "pipeline:done", "Error")
+			return
+		}
+
 		runtime.EventsEmit(a.ctx, "step:start", 1)
 		if pipeline.FileExists(originalSrtPath) {
 			a.emitLog("success", "Phát hiện file phụ đề gốc, bỏ qua bước Whisper.")
@@ -488,6 +521,7 @@ func (a *App) StartPipeline(filePath, srcLang, tgtLang string, voiceover bool, s
 				return
 			}
 			a.emitProgress(10)
+			a.stopLLM() // nhường VRAM cho Whisper
 			srtPath, err = pipeline.RunWhisper(audioPath, srcLang, workspace, a.config, a.emitLog)
 			if err != nil {
 				a.emitLog("error", "Lỗi Whisper: "+err.Error())
@@ -512,8 +546,15 @@ func (a *App) StartPipeline(filePath, srcLang, tgtLang string, voiceover bool, s
 			return
 		}
 
+		tcfg, err := a.translateConfig()
+		if err != nil {
+			a.emitLog("error", err.Error())
+			runtime.EventsEmit(a.ctx, "step:done", map[string]interface{}{"step": 2, "status": "error"})
+			runtime.EventsEmit(a.ctx, "pipeline:done", "Error")
+			return
+		}
 		a.emitLog("step", "Đang dịch thuật phụ đề")
-		translatedEntries, err := pipeline.TranslateSubtitles(entries, srcLang, tgtLang, a.config, translatedSrtPath, a.resolveStyleID(styleID), a.emitLog, func(p int) {
+		translatedEntries, err := pipeline.TranslateSubtitles(entries, srcLang, tgtLang, tcfg, translatedSrtPath, a.resolveStyleID(styleID), videoTitle(filePath), a.emitLog, func(p int) {
 			// Map tiến độ dịch (0-100) vào khoảng 30-60 của pipeline tổng
 			a.emitProgress(30 + p*30/100)
 		})
@@ -529,7 +570,7 @@ func (a *App) StartPipeline(filePath, srcLang, tgtLang string, voiceover bool, s
 
 		if voiceover {
 			runtime.EventsEmit(a.ctx, "step:start", 3)
-			segmentPaths, err := pipeline.GenerateTTS(translatedEntries, tgtLang, filePath, a.config, nil, a.emitLog, func(p int) {
+			segmentPaths, err := pipeline.GenerateTTS(translatedEntries, tgtLang, filePath, tcfg, nil, a.emitLog, func(p int) {
 				// Map tiến độ TTS (0-100) vào khoảng 60-85
 				a.emitProgress(60 + p*25/100)
 			})
@@ -541,7 +582,7 @@ func (a *App) StartPipeline(filePath, srcLang, tgtLang string, voiceover bool, s
 			}
 			a.emitProgress(85)
 			outVideoPath := filePath + "_translated.mp4"
-			err = pipeline.MixAudio(filePath, segmentPaths, outVideoPath, workspace, a.config, a.emitLog)
+			err = pipeline.MixAudio(filePath, segmentPaths, outVideoPath, workspace, translatedSrtPath, a.config, a.emitLog)
 			if err != nil {
 				a.emitLog("error", "Lỗi ghép video: "+err.Error())
 				runtime.EventsEmit(a.ctx, "step:done", map[string]interface{}{"step": 3, "status": "error"})
@@ -564,12 +605,15 @@ type CheckResult struct {
 	OK     bool   `json:"ok"`     // Đã sẵn sàng chưa
 	Detail string `json:"detail"` // Thông tin thêm (version, đường dẫn...)
 	Hint   string `json:"hint"`   // Cách khắc phục nếu thiếu
+	// Tài nguyên tải được để khắc phục (trống nếu không có)
+	ResourceID string `json:"resource_id,omitempty"`
+	SizeMB     int    `json:"size_mb,omitempty"`
 }
 
 // CheckSystem kiểm tra các thành phần cần thiết để app chạy được
 func (a *App) CheckSystem() []CheckResult {
 	cfg := a.GetConfig()
-	results := make([]CheckResult, 8)
+	results := make([]CheckResult, 9)
 	var wg sync.WaitGroup
 
 	run := func(idx int, fn func() CheckResult) {
@@ -606,112 +650,99 @@ func (a *App) CheckSystem() []CheckResult {
 		return r
 	})
 
-	// 3. FFmpeg
-	run(2, func() CheckResult {
-		r := CheckResult{Name: "FFmpeg", Hint: "Vào Cài đặt trỏ đường dẫn tới ffmpeg.exe (có sẵn trong folder whisper của app)."}
-		ffmpegPath := cfg.FFmpegPath
-		if ffmpegPath == "" {
-			ffmpegPath = "ffmpeg"
+	base := dataDir()
+	const dlHint = "Bấm Tải để tải ngay, hoặc cứ chạy, app sẽ tự tải phần còn thiếu."
+	// notDownloaded ghi chi tiết và gắn tài nguyên cần tải cho mục còn thiếu
+	notDownloaded := func(r *CheckResult, id string) {
+		it, _ := resources.Get(id)
+		r.Detail = fmt.Sprintf("Chưa tải %s (~%d MB), app sẽ tự tải khi chạy", it.Name, it.SizeMB)
+		r.ResourceID, r.SizeMB, r.Hint = it.ID, it.SizeMB, dlHint
+	}
+	runTool := func(name, path, missingID string) CheckResult {
+		r := CheckResult{Name: name}
+		if path == "" {
+			notDownloaded(&r, missingID)
+			return r
 		}
-		out, err := newCmd(ffmpegPath, "-version").CombinedOutput()
+		out, err := newCmd(path, "-version").CombinedOutput()
 		if err != nil {
-			r.Detail = "Không chạy được: " + ffmpegPath
+			r.Detail = "Không chạy được: " + path
 			return r
 		}
 		r.OK = true
 		r.Detail = firstLine(string(out))
 		return r
-	})
+	}
 
-	// 4. FFprobe (đo thời lượng audio ở Bước 3)
-	run(3, func() CheckResult {
-		r := CheckResult{Name: "FFprobe (đo audio)", Hint: "Vào Cài đặt trỏ đường dẫn tới ffprobe.exe (thường nằm cùng thư mục ffmpeg.exe)."}
-		// Ưu tiên 1: đường dẫn tường minh từ config
-		ffprobePath := cfg.FFprobePath
-		// Ưu tiên 2: suy ra từ thư mục ffmpeg
-		if ffprobePath == "" && cfg.FFmpegPath != "" && cfg.FFmpegPath != "ffmpeg" {
-			dir := filepath.Dir(cfg.FFmpegPath)
-			candidate := filepath.Join(dir, "ffprobe")
-			if strings.HasSuffix(strings.ToLower(cfg.FFmpegPath), ".exe") {
-				candidate = filepath.Join(dir, "ffprobe.exe")
-			}
-			if pipeline.FileExists(candidate) {
-				ffprobePath = candidate
-			}
-		}
-		// Ưu tiên 3: fallback PATH
-		if ffprobePath == "" {
-			ffprobePath = "ffprobe"
-		}
-		out, err := newCmd(ffprobePath, "-version").CombinedOutput()
-		if err != nil {
-			r.Detail = "Không tìm thấy ffprobe — cần trỏ đường dẫn trong Cài đặt hoặc đặt cạnh ffmpeg.exe"
-			return r
-		}
-		r.OK = true
-		r.Detail = firstLine(string(out))
-		return r
-	})
+	// 3. FFmpeg
+	run(2, func() CheckResult { return runTool("FFmpeg", cfg.FFmpegPath, "ffmpeg") })
+
+	// 4. FFprobe (đo audio ở Bước 3, đi kèm gói FFmpeg)
+	run(3, func() CheckResult { return runTool("FFprobe (đo audio)", cfg.FFprobePath, "ffmpeg") })
 
 	// 5. Whisper CLI
 	run(4, func() CheckResult {
-		r := CheckResult{Name: "Whisper CLI (nhận diện giọng nói)", Hint: "Vào Cài đặt trỏ đường dẫn tới whisper-cli.exe (trong folder whisper của app)."}
-		if cfg.WhisperPath == "" {
-			r.Detail = "Chưa cấu hình đường dẫn"
-			return r
-		}
-		if filepath.IsAbs(cfg.WhisperPath) {
-			if !pipeline.FileExists(cfg.WhisperPath) {
-				r.Detail = "File không tồn tại: " + cfg.WhisperPath
-				return r
-			}
-		} else if _, err := exec.LookPath(cfg.WhisperPath); err != nil {
-			r.Detail = "Không tìm thấy trong PATH: " + cfg.WhisperPath
+		r := CheckResult{Name: "Whisper CLI (nhận diện giọng nói)"}
+		w, ok := activeWhisper(base)
+		if !ok {
+			// Ở đây chỉ gợi ý bản tối thiểu (CPU, ~8 MB); bản GPU nặng tải ở Cài đặt
+			notDownloaded(&r, "whisper-cpu")
+			r.Detail = "Chưa tải bộ nhận diện giọng nói. Bản tối thiểu: Whisper (CPU) ~8 MB"
 			return r
 		}
 		r.OK = true
-		r.Detail = cfg.WhisperPath
+		r.Detail = w.Name
 		return r
 	})
 
 	// 6. Whisper model (.bin)
 	run(5, func() CheckResult {
-		r := CheckResult{Name: "Model Whisper (.bin)", Hint: "Vào Cài đặt chọn 1 file model ggml-*.bin (trong folder whisper của app)."}
-		if cfg.WhisperModelPath == "" {
-			r.Detail = "Chưa chọn file model"
-			return r
-		}
-		if !pipeline.FileExists(cfg.WhisperModelPath) {
-			r.Detail = "File không tồn tại: " + cfg.WhisperModelPath
+		r := CheckResult{Name: "Model Whisper"}
+		m := a.modelItem()
+		if !resources.Installed(base, m) {
+			notDownloaded(&r, m.ID)
 			return r
 		}
 		r.OK = true
-		if info, err := os.Stat(cfg.WhisperModelPath); err == nil {
-			r.Detail = fmt.Sprintf("%s (%.1f GB)", filepath.Base(cfg.WhisperModelPath), float64(info.Size())/(1024*1024*1024))
-		} else {
-			r.Detail = filepath.Base(cfg.WhisperModelPath)
-		}
+		r.Detail = fmt.Sprintf("%s (~%d MB)", m.Name, m.SizeMB)
 		return r
 	})
 
 	// 7. GPU (tăng tốc Whisper — tùy chọn, luôn xanh)
 	run(6, func() CheckResult {
-		r := CheckResult{Name: "GPU (tăng tốc nhận diện)", OK: true, Hint: ""}
-		if cfg.WhisperPath == "" {
-			r.Detail = "Chưa cấu hình Whisper — không thể kiểm tra GPU"
-			return r
-		}
-		if pipeline.FileExists(filepath.Join(filepath.Dir(cfg.WhisperPath), "ggml-cuda.dll")) {
-			r.Detail = "ggml-cuda.dll có sẵn — Bước 1 sẽ chạy trên GPU NVIDIA"
-		} else {
-			r.Detail = "Không tìm thấy ggml-cuda.dll — Bước 1 sẽ dùng CPU (bình thường)"
+		r := CheckResult{Name: "GPU (tăng tốc nhận diện)", OK: true}
+		w, ok := activeWhisper(base)
+		switch {
+		case ok && w.ID == "whisper-cuda":
+			r.Detail = "Bước 1 sẽ chạy trên GPU NVIDIA"
+		case hasNVIDIA():
+			r.Detail = "Có card NVIDIA nhưng chưa tải Whisper (GPU NVIDIA), Bước 1 đang dùng CPU"
+			r.Hint = "Muốn nhận diện nhanh hơn: vào Cài đặt > Tài nguyên tải Whisper (GPU NVIDIA)."
+		default:
+			r.Detail = "Không thấy card NVIDIA, Bước 1 dùng CPU (bình thường)"
 		}
 		return r
 	})
 
-	// 8. LLM API (dịch thuật)
+	// 8. Dịch thuật: model trên máy (llama.cpp) hoặc LLM API
 	run(7, func() CheckResult {
-		r := CheckResult{Name: "LLM API (dịch thuật)", Hint: "Vào Cài đặt điền Base URL + Model của server dịch, bấm Test để kiểm tra."}
+		if cfg.TranslateEngine == "local" {
+			r := CheckResult{Name: "Dịch trên máy (llama.cpp)"}
+			rt, _ := resources.Get("llama")
+			m := a.llmModelItem()
+			for _, it := range []resources.Item{rt, m} {
+				if !resources.Installed(base, it) {
+					// Model dịch nặng nên không đưa vào nút tải tối thiểu, chỉ gợi ý
+					r.Detail = fmt.Sprintf("Chưa tải %s (~%d MB), app sẽ tự tải khi dịch", it.Name, it.SizeMB)
+					r.Hint = "Muốn tải trước: vào Cài đặt > Tài nguyên, mục Bộ dịch trên máy."
+					return r
+				}
+			}
+			r.OK = true
+			r.Detail = m.Name + ", miễn phí, không cần mạng khi dịch"
+			return r
+		}
+		r := CheckResult{Name: "LLM API (dịch thuật)", Hint: "Vào Cài đặt điền Base URL + Model của server dịch, bấm Test để kiểm tra. Hoặc chọn Dịch trên máy để không cần API."}
 		if cfg.LLMBaseURL == "" || cfg.LLMModel == "" {
 			r.Detail = "Chưa cấu hình Base URL / Model"
 			return r
@@ -726,8 +757,31 @@ func (a *App) CheckSystem() []CheckResult {
 		return r
 	})
 
+	// 9. Tải video YouTube: yt-dlp + bộ giải mã JS (yt-dlp-ejs) + trình chạy JavaScript
+	run(8, func() CheckResult {
+		r := CheckResult{Name: "Tải video YouTube (yt-dlp)", Hint: pipeline.YTSetupHint}
+		if err := newCmd("python", "-c", "import yt_dlp, yt_dlp_ejs").Run(); err != nil {
+			r.Detail = "Chưa cài yt-dlp kèm bộ giải mã YouTube (yt-dlp-ejs)"
+			return r
+		}
+		name, _ := pipeline.JSRuntime()
+		if name == "" {
+			r.Detail = "Không tìm thấy Node.js / Deno / Bun để giải mã link YouTube"
+			return r
+		}
+		r.OK = true
+		r.Detail = "yt-dlp + yt-dlp-ejs, giải mã bằng " + name
+		return r
+	})
+
 	wg.Wait()
 	return results
+}
+
+// videoTitle lấy tên file video (bỏ thư mục + đuôi) làm gợi ý ngữ cảnh cho LLM khi dịch
+func videoTitle(filePath string) string {
+	base := filepath.Base(filePath)
+	return strings.TrimSuffix(base, filepath.Ext(base))
 }
 
 // firstLine lấy dòng đầu tiên của chuỗi (rút gọn output nhiều dòng)

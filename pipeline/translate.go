@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"regexp"
 	"strings"
@@ -37,14 +38,54 @@ type OpenAIResponse struct {
 
 // TranslationItem là đơn vị dịch thuật trả về từ LLM dạng JSON
 type TranslationItem struct {
-	Index int    `json:"index"`
-	Text  string `json:"text"`
+	Index int     `json:"index"`
+	Text  string  `json:"text"`
+	Dur   float64 `json:"dur,omitempty"` // Chỉ gửi đi: số giây của dòng, để LLM dịch vừa thời lượng đọc
+}
+
+// contextLines là số dòng ngay trước cụm được gửi kèm làm ngữ cảnh chỉ-đọc
+const contextLines = 6
+
+// buildChunkContext gom tên video + vài dòng ngay trước cụm (gốc => đã dịch) làm ngữ cảnh chỉ-đọc,
+// để câu bị Whisper cắt ngang ở ranh giới hai cụm vẫn được dịch đúng nghĩa.
+// translated phải cùng chỉ số với entries (dòng chưa dịch thì để trống/giữ gốc cũng được).
+func buildChunkContext(videoTitle string, entries, translated []SubtitleEntry, start int) string {
+	var b strings.Builder
+	if videoTitle != "" {
+		fmt.Fprintf(&b, "Tên video (gợi ý thể loại/nhân vật): %s\n", videoTitle)
+	}
+	from := start - contextLines
+	if from < 0 {
+		from = 0
+	}
+	if from < start {
+		b.WriteString("Các dòng NGAY TRƯỚC cụm này (gốc => đã dịch), chỉ để hiểu mạch câu, KHÔNG đưa vào output:\n")
+		for k := from; k < start && k < len(entries); k++ {
+			tr := ""
+			if k < len(translated) {
+				tr = translated[k].Text
+			}
+			fmt.Fprintf(&b, "%s => %s\n", strings.ReplaceAll(entries[k].Text, "\n", " "), strings.ReplaceAll(tr, "\n", " "))
+		}
+	}
+	return b.String()
+}
+
+// entryDurationSec trả về thời lượng một dòng phụ đề (giây), 0 nếu không đọc được
+func entryDurationSec(e SubtitleEntry) float64 {
+	s, err1 := ConvertSRTTimeToDuration(e.Start)
+	en, err2 := ConvertSRTTimeToDuration(e.End)
+	if err1 != nil || err2 != nil || en <= s {
+		return 0
+	}
+	return math.Round((en-s).Seconds()*10) / 10
 }
 
 // TranslateSubtitles chia phụ đề thành từng cụm và dịch bằng LLM.
 // Sử dụng JSON output để đảm bảo không bao giờ lặp/mất dòng.
-// styleID chọn phong cách dịch (xem styles.go). progressFn (có thể nil) nhận % tiến độ 0-100.
-func TranslateSubtitles(entries []SubtitleEntry, srcLang, tgtLang string, cfg *config.AppConfig, translatedSrtPath string, styleID string, logFn func(string, string), progressFn func(int)) ([]SubtitleEntry, error) {
+// styleID chọn phong cách dịch (xem styles.go). videoTitle (tên file video, có thể rỗng) giúp LLM
+// đoán thể loại/tên nhân vật. progressFn (có thể nil) nhận % tiến độ 0-100.
+func TranslateSubtitles(entries []SubtitleEntry, srcLang, tgtLang string, cfg *config.AppConfig, translatedSrtPath string, styleID string, videoTitle string, logFn func(string, string), progressFn func(int)) ([]SubtitleEntry, error) {
 	if progressFn == nil {
 		progressFn = func(int) {}
 	}
@@ -95,7 +136,8 @@ func TranslateSubtitles(entries []SubtitleEntry, srcLang, tgtLang string, cfg *c
 					chunk = append(chunk, entries[idx])
 				}
 
-				translatedChunk, newMemory, err := translateChunkWithRetry(cfg, chunk, srcLang, tgtLang, style, memory, logFn, fmt.Sprintf("cụm bổ sung %d-%d", i+1, end))
+				ctx := buildChunkContext(videoTitle, entries, existingEntries, batchIndices[0])
+				translatedChunk, newMemory, err := translateChunkWithRetry(cfg, chunk, srcLang, tgtLang, style, memory, ctx, logFn, fmt.Sprintf("cụm bổ sung %d-%d", i+1, end))
 				if err != nil {
 					logFn("error", fmt.Sprintf("Lỗi dịch bổ sung sau 3 lần thử: %v", err))
 					// Lưu lại những gì đã dịch được, không mất dữ liệu
@@ -123,17 +165,17 @@ func TranslateSubtitles(entries []SubtitleEntry, srcLang, tgtLang string, cfg *c
 		} else if err == nil && len(existingEntries) > 0 && len(existingEntries) < len(entries) {
 			// File dịch có ít dòng hơn bản gốc → dịch tiếp phần còn lại
 			logFn("info", fmt.Sprintf("Phát hiện file dịch dở dang (%d/%d dòng). Tiếp tục dịch", len(existingEntries), len(entries)))
-			return translateFromIndex(entries, existingEntries, len(existingEntries), srcLang, tgtLang, cfg, translatedSrtPath, style, logFn, progressFn)
+			return translateFromIndex(entries, existingEntries, len(existingEntries), srcLang, tgtLang, cfg, translatedSrtPath, style, videoTitle, logFn, progressFn)
 		}
 	}
 
 	// Dịch mới hoàn toàn
 	logFn("translate", fmt.Sprintf("Đang dịch %d dòng phụ đề sử dụng model %s", len(entries), cfg.LLMModel))
-	return translateFromIndex(entries, nil, 0, srcLang, tgtLang, cfg, translatedSrtPath, style, logFn, progressFn)
+	return translateFromIndex(entries, nil, 0, srcLang, tgtLang, cfg, translatedSrtPath, style, videoTitle, logFn, progressFn)
 }
 
 // translateFromIndex dịch từ vị trí startIndex trở đi
-func translateFromIndex(entries []SubtitleEntry, existingTranslated []SubtitleEntry, startIndex int, srcLang, tgtLang string, cfg *config.AppConfig, translatedSrtPath string, style TranslationStyle, logFn func(string, string), progressFn func(int)) ([]SubtitleEntry, error) {
+func translateFromIndex(entries []SubtitleEntry, existingTranslated []SubtitleEntry, startIndex int, srcLang, tgtLang string, cfg *config.AppConfig, translatedSrtPath string, style TranslationStyle, videoTitle string, logFn func(string, string), progressFn func(int)) ([]SubtitleEntry, error) {
 	if progressFn == nil {
 		progressFn = func(int) {}
 	}
@@ -152,7 +194,8 @@ func translateFromIndex(entries []SubtitleEntry, existingTranslated []SubtitleEn
 		}
 		chunk := entries[i:end]
 
-		translatedChunk, newMemory, err := translateChunkWithRetry(cfg, chunk, srcLang, tgtLang, style, memory, logFn, fmt.Sprintf("cụm %d-%d", i+1, end))
+		ctx := buildChunkContext(videoTitle, entries, translatedEntries, i)
+		translatedChunk, newMemory, err := translateChunkWithRetry(cfg, chunk, srcLang, tgtLang, style, memory, ctx, logFn, fmt.Sprintf("cụm %d-%d", i+1, end))
 		if err != nil {
 			logFn("error", fmt.Sprintf("Lỗi dịch thuật cụm %d-%d sau 3 lần thử: %v", i+1, end, err))
 			return nil, err
@@ -182,20 +225,23 @@ func translateFromIndex(entries []SubtitleEntry, existingTranslated []SubtitleEn
 //
 // memory (có thể rỗng) là ghi chú tên riêng/xưng hô từ cụm dịch trước, giúp cụm này
 // không đổi cách xưng hô/tên riêng giữa chừng. Trả về entries đã dịch + memory mới
-// (dùng cho cụm kế tiếp).
-func translateChunkWithRetry(cfg *config.AppConfig, chunk []SubtitleEntry, srcLang, tgtLang string, style TranslationStyle, memory string, logFn func(string, string), label string) ([]SubtitleEntry, string, error) {
+// (dùng cho cụm kế tiếp). context (có thể rỗng) là ngữ cảnh chỉ-đọc từ buildChunkContext.
+func translateChunkWithRetry(cfg *config.AppConfig, chunk []SubtitleEntry, srcLang, tgtLang string, style TranslationStyle, memory string, context string, logFn func(string, string), label string) ([]SubtitleEntry, string, error) {
 	var result []SubtitleEntry
 	var newMemory string
 	var badIndices []int
 	var lastErr error
 
 	for attempt := 1; attempt <= 3; attempt++ {
-		result, newMemory, badIndices, lastErr = translateChunkJSON(cfg, chunk, srcLang, tgtLang, style, memory)
+		result, newMemory, badIndices, lastErr = translateChunkJSON(cfg, chunk, srcLang, tgtLang, style, memory, context)
 		if lastErr == nil {
 			break
 		}
 		if attempt < 3 {
-			logFn("warning", fmt.Sprintf("Lỗi dịch %s (lần %d/3): %v. Đang thử lại", label, attempt, lastErr))
+			// Chờ tăng dần (5s, 20s) để server LLM hết quá tải/giới hạn (lỗi 429, 5xx)
+			wait := time.Duration(5*attempt*attempt) * time.Second
+			logFn("warning", fmt.Sprintf("Lỗi dịch %s (lần %d/3): %v. Thử lại sau %v", label, attempt, lastErr, wait))
+			time.Sleep(wait)
 		}
 	}
 	if lastErr != nil {
@@ -225,7 +271,7 @@ func translateChunkWithRetry(cfg *config.AppConfig, chunk []SubtitleEntry, srcLa
 		}
 		logFn("warning", fmt.Sprintf("Phát hiện %d dòng dịch thiếu/còn sót ký tự gốc trong %s, đang dịch lại (lần %d/2)", len(subChunk), label, round))
 
-		subResult, subMemory, subBad, err := translateChunkJSON(cfg, subChunk, srcLang, tgtLang, style, memory)
+		subResult, subMemory, subBad, err := translateChunkJSON(cfg, subChunk, srcLang, tgtLang, style, memory, context)
 		if err != nil {
 			logFn("warning", fmt.Sprintf("Dịch lại dòng lỗi trong %s thất bại: %v", label, err))
 			break
@@ -252,7 +298,7 @@ func translateChunkWithRetry(cfg *config.AppConfig, chunk []SubtitleEntry, srcLa
 // Timestamp (Start, End) được giữ nguyên 100% từ bản gốc.
 // memory (có thể rỗng) được chèn vào prompt để LLM giữ nhất quán tên riêng/xưng hô với cụm trước.
 // Trả về thêm memory mới do LLM ghi lại, và danh sách Index các dòng còn thiếu bản dịch/còn sót CJK.
-func translateChunkJSON(cfg *config.AppConfig, chunk []SubtitleEntry, srcLang, tgtLang string, style TranslationStyle, memory string) (result []SubtitleEntry, newMemory string, badIndices []int, err error) {
+func translateChunkJSON(cfg *config.AppConfig, chunk []SubtitleEntry, srcLang, tgtLang string, style TranslationStyle, memory string, context string) (result []SubtitleEntry, newMemory string, badIndices []int, err error) {
 	// System Prompt = quy tắc JSON + phong cách dịch + quy tắc bắt buộc
 	systemPrompt := BuildSystemPrompt(style)
 
@@ -262,6 +308,7 @@ func translateChunkJSON(cfg *config.AppConfig, chunk []SubtitleEntry, srcLang, t
 		inputItems = append(inputItems, TranslationItem{
 			Index: entry.Index,
 			Text:  entry.Text,
+			Dur:   entryDurationSec(entry),
 		})
 	}
 
@@ -270,12 +317,16 @@ func translateChunkJSON(cfg *config.AppConfig, chunk []SubtitleEntry, srcLang, t
 		return nil, "", nil, fmt.Errorf("failed to marshal input: %v", err)
 	}
 
-	var userPrompt string
-	if memory != "" {
-		userPrompt = fmt.Sprintf("Ghi chú tên riêng/xưng hô từ cụm dịch trước (chỉ để tham khảo giữ nhất quán, KHÔNG dịch/lặp lại dòng này):\n%s\n\nSource language: %s\nTarget language: %s\n\nTranslate the following subtitles:\n%s", memory, srcLang, tgtLang, string(inputJSON))
-	} else {
-		userPrompt = fmt.Sprintf("Source language: %s\nTarget language: %s\n\nTranslate the following subtitles:\n%s", srcLang, tgtLang, string(inputJSON))
+	var up strings.Builder
+	if context != "" {
+		up.WriteString(context)
+		up.WriteString("\n")
 	}
+	if memory != "" {
+		fmt.Fprintf(&up, "Ghi chú tên riêng/xưng hô từ cụm dịch trước (chỉ để tham khảo giữ nhất quán, KHÔNG dịch/lặp lại dòng này):\n%s\n\n", memory)
+	}
+	fmt.Fprintf(&up, "Source language: %s\nTarget language: %s\n\nTranslate the following subtitles:\n%s", srcLang, tgtLang, string(inputJSON))
+	userPrompt := up.String()
 
 	// Gọi API
 	rawResponse, err := callOpenAI(cfg, systemPrompt, userPrompt)

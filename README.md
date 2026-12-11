@@ -22,11 +22,11 @@ A2. Cấu trúc project — chỗ nào sửa gì
 ----------------------------------------------------------------
 - app.go                       : Các hàm Go bind ra frontend (RunStep1/2/3, StartPipeline, config...)
 - pipeline/                    : Logic xử lý (whisper.go, translate.go, tts.go, ffmpeg.go, srt.go, utils.go)
-- config/config.go             : Struct config + đọc/ghi %APPDATA%\VideoTranslatorPro\config.json
+- config/config.go             : Struct config + đọc/ghi %LOCALAPPDATA%\VideoTranslatorPro\config.json
+- resources/                   : Danh mục công cụ/model + tải, giải nén, xóa (tools\, models\ trong thư mục dữ liệu)
 - frontend/dist/               : ĐÂY LÀ SOURCE THẬT (index.html, style.css, src/main.js)
                                  Sửa giao diện thì sửa trực tiếp trong dist/.
 - frontend/src/main.js         : Bản copy đồng bộ từ dist (giữ giống nhau, hoặc xóa nếu không cần)
-- whisper/                     : whisper-cli.exe + DLL + các model .bin + ffmpeg.exe (asset, không nằm trong exe)
 
 A3. Chạy dev mode
 ----------------------------------------------------------------
@@ -49,20 +49,12 @@ Tạo 1 folder phát hành gồm:
 
     VideoTranslatorPro\
     ├── video-translator-pro.exe      (từ build\bin)
-    ├── SETUP.txt                     (file này)
-    └── whisper\
-        ├── whisper-cli.exe
-        ├── *.dll                     (toàn bộ DLL trong folder whisper)
-        ├── ffmpeg.exe
-        ├── ffprobe.exe               (đã có sẵn trong folder whisper)
-        └── ggml-*.bin                (chọn model nào ship model đó, xem B4)
+    └── SETUP.txt                     (file này)
 
-Ghi chú về ffprobe:
-  Bước 3 (TTS + ghép video) dùng ffprobe để đo thời lượng audio,
-  giúp tua giọng đọc khớp thời gian phụ đề. Code tự tìm ffprobe.exe
-  cùng thư mục với ffmpeg.exe; nếu không có thì fallback sang
-  ffprobe trong PATH của máy. Folder whisper\ đã kèm sẵn ffprobe.exe
-  nên chỉ cần copy nguyên folder là đủ.
+Không cần kèm whisper/ffmpeg/model: lần đầu chạy, app tự tải các công
+cụ còn thiếu (FFmpeg, Whisper bản GPU NVIDIA hoặc CPU, model Whisper
+đang chọn) về %LOCALAPPDATA%\VideoTranslatorPro. Có thể tải trước
+hoặc xóa trong Settings > Tài nguyên.
 
 Những thứ KHÔNG bundle được, người dùng phải tự cài (xem phần B):
   - Python + edge-tts (TTS gọi "python -m edge_tts")
@@ -108,11 +100,9 @@ Mở app → vào Settings (thanh bên trái):
    - API Key  : nếu server yêu cầu (không thì để trống)
    - Bấm nút Test để kiểm tra kết nối.
 
-2) Đường dẫn công cụ (Tool Paths):
-   - Whisper  : trỏ tới whisper\whisper-cli.exe
-   - FFmpeg   : trỏ tới whisper\ffmpeg.exe
-     (ffprobe.exe đã kèm sẵn cùng thư mục, không cần làm gì thêm)
-   - Model    : trỏ tới 1 file ggml-*.bin (xem B4 để chọn)
+2) Tài nguyên:
+   - Chọn model Whisper (xem B4). Model, FFmpeg và Whisper được tải
+     tự động khi chạy lần đầu, hoặc bấm Tải trong danh sách để tải trước.
 
 3) Giọng đọc (TTS):
    - Engine Edge, giọng mặc định vi-VN-HoaiMyNeural, tốc độ +20%
@@ -120,25 +110,25 @@ Mở app → vào Settings (thanh bên trái):
 
 4) Bấm Save Configuration.
 
-Cấu hình lưu tại %APPDATA%\VideoTranslatorPro\config.json
+Cấu hình, công cụ và model lưu tại %LOCALAPPDATA%\VideoTranslatorPro
+(config.json, tools\, models\). Nút "Mở thư mục" trong Settings mở đúng chỗ này.
 (mỗi máy cấu hình riêng, mang app sang máy mới thì cấu hình lại).
 
 B4. Chọn model Whisper nào?
 ----------------------------------------------------------------
 Model to hơn = nhận diện chính xác hơn nhưng chậm và tốn RAM hơn.
-Chọn 1 file .bin trong Settings tùy nhu cầu, đổi lúc nào cũng được:
+Chọn trong Settings > Tài nguyên, đổi lúc nào cũng được (model mới
+sẽ tự tải ở lần chạy sau):
 
-    ggml-tiny.bin      (~75 MB)  — rất nhanh, độ chính xác thấp, để test
-    ggml-base.bin     (~150 MB)  — nhanh, chấp nhận được với audio rõ
-    ggml-small.bin    (~500 MB)  — cân bằng cho máy yếu
-    ggml-medium.bin   (~1.5 GB)  — KHUYÊN DÙNG: chính xác tốt, tốc độ ổn
-    ggml-large-v3.bin  (~3 GB)   — chính xác nhất, chậm, cần máy khỏe
+    Tiny            (~74 MB)   — rất nhanh, độ chính xác thấp, để test
+    Base           (~141 MB)   — mặc định, nhanh, ổn với audio rõ
+    Small          (~465 MB)   — cân bằng cho máy yếu
+    Medium         (~1.4 GB)   — chính xác tốt, tốc độ ổn
+    Large v3 Turbo (~1.5 GB)   — gần bằng Large v3 mà nhanh hơn nhiều
+    Large v3       (~2.9 GB)   — chính xác nhất, chậm, cần máy khỏe
 
-Nếu máy có GPU NVIDIA: Bước 1 tự động chạy trên GPU, nhanh hơn đáng
-kể so với CPU (ggml-large-v3 trên RTX 4060 nhanh hơn ~4-5x so với CPU).
-
-Tải thêm model khác tại:
-    https://huggingface.co/ggerganov/whisper.cpp/tree/main
+Nếu máy có GPU NVIDIA: app tự tải bản Whisper chạy GPU (~701 MB),
+Bước 1 nhanh hơn đáng kể so với CPU.
 
 B5. Sử dụng
 ----------------------------------------------------------------
@@ -158,10 +148,11 @@ B6. Lỗi thường gặp
 - "TTS Error / python not found"
     → Python chưa cài hoặc chưa tích "Add to PATH". Cài lại Python.
 - "whisper CLI error"
-    → Sai đường dẫn whisper-cli.exe hoặc chưa chọn file model .bin.
-- "ffprobe error"
-    → Thiếu ffprobe.exe cạnh ffmpeg.exe VÀ máy cũng không có ffmpeg
-      trong PATH. Copy lại ffprobe.exe từ gói phát hành vào folder whisper\.
+    → Thử xóa rồi tải lại Whisper / model trong Settings > Tài nguyên.
+- "ffprobe error" / lỗi FFmpeg
+    → Xóa rồi tải lại FFmpeg trong Settings > Tài nguyên.
+- Tải công cụ/model thất bại
+    → Kiểm tra mạng rồi chạy lại; phần đã tải xong không phải tải lại.
 - "API Error" khi Test LLM
     → Server LLM chưa chạy / sai Base URL / sai API key.
 - Dịch bị chậm
