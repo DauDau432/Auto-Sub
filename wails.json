@@ -1,0 +1,19 @@
+{
+  "info": {
+    "company": "Video Translator Pro",
+    "copyright": "Copyright 2026",
+    "productName": "Video Translator Pro",
+    "productVersion": "1.0.0"
+  },
+  "name": "video-translator-pro",
+  "outputfilename": "video-translator-pro",
+  "author": {
+    "name": "Developer"
+  },
+  "frontend:build": "",
+  "frontend:install": "",
+  "frontend:dev:watcher": "",
+  "frontend:dev:serverUrl": "",
+  "wailsjsdir": "./frontend",
+  "version": "2"
+}

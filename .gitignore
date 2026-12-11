@@ -1,0 +1,7 @@
+# Công cụ & model giờ app tự tải về %LOCALAPPDATA%\VideoTranslatorPro, không để trong repo.
+whisper/
+
+
+# File build và cài đặt máy riêng, không đưa lên git
+build/bin/
+.claude/settings.local.json
